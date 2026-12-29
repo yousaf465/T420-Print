@@ -1,0 +1,31 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath 'com.android.tools.build:gradle:8.7.3' }
+}
+apply plugin: 'com.android.application'
+android {
+    namespace 'app.t420.print'
+    compileSdk 35
+    buildToolsVersion "35.0.0"
+    defaultConfig {
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+}
+repositories { google(); mavenCentral() }
+
+// Stage the small, single-activity project in Android's source layout.
+def staged = layout.buildDirectory.dir("staged")
+tasks.register("stageSources", Sync) {
+    into staged
+    from("MainActivity.java") { into "java/app/t420/print" }
+    from("printer.xml") { into "res/drawable" }
+}
+android.sourceSets.main {
+    manifest.srcFile "AndroidManifest.xml"
+    java.srcDirs = ["$buildDir/staged/java"]
+    res.srcDirs = ["$buildDir/staged/res"]
+}
+preBuild.dependsOn stageSources
