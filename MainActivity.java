@@ -70,7 +70,7 @@ public class MainActivity extends Activity {
         });
         setContentView(scroll);
         label("WI-FI PRINTING    /    BROTHER DCP-T420W",12,TEAL).setLetterSpacing(.07f);
-        label("T420 Print",32,INK).setTypeface(Typeface.DEFAULT_BOLD);
+        label("T420 Print 2",32,INK).setTypeface(Typeface.DEFAULT_BOLD);
         action(body,"Open PDF or photo",true,v->{
             Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/pdf","image/*"});
@@ -91,14 +91,32 @@ public class MainActivity extends Activity {
         mono.setText("Black and white");
         mono.setTextColor(INK);
         body.addView(mono);
-        print=action(body,"Print with Android",true,v->startPrint());
+        print=action(body,"Print with Brother plugin",true,v->{
+            if(!installed()) installPlugin();
+            else new android.app.AlertDialog.Builder(this)
+                .setTitle("Select Brother Print Service")
+                .setMessage("Choose the DCP-T420W supplied by Brother in Android’s dialog. If duplicate queues appear, temporarily disable Mopria and Default Print Service in settings.")
+                .setNeutralButton("Settings",(d,w)->settings())
+                .setPositiveButton("Continue",(d,w)->startPrint()).setNegativeButton("Cancel",null).show();
+        });
         ready(false);
-        label("Printer setup",19,INK).setTypeface(Typeface.DEFAULT_BOLD);
-        label("Connect both devices to the same Wi-Fi. Enable Mopria, then choose DCP-T420W in the print dialog. Check paper, copies and pages before printing.",15,0xff476176);
-        action(body,"Android printing settings",false,v->launch(new Intent(Settings.ACTION_PRINT_SETTINGS),8));
-        action(body,"Get Mopria Print Service",false,v->launch(new Intent(Intent.ACTION_VIEW,
-            Uri.parse("https://play.google.com/store/apps/details?id=org.mopria.printplugin")),8));
+        label("Brother Android driver",19,INK).setTypeface(Typeface.DEFAULT_BOLD);
+        plugin=label("",15,TEAL);
+        label("Enable Brother Print Service Plugin on the phone. Connect to the same Wi-Fi as your printer.",15,INK);
+        install=action(body,"Install Brother plugin",false,v->installPlugin());
+        action(body,"Android printing settings",false,v->settings());
         action(body,"Prepare a colour test page",false,v->prepare(null));
+        label("Brother Linux driver",19,INK).setTypeface(Typeface.DEFAULT_BOLD);
+        label("Use a shared CUPS queue with Brother’s Linux driver. Enter the server IP, not the printer IP. Jobs travel unencrypted on your LAN.",15,INK);
+        host=field("CUPS server IPv4","host","");
+        queue=field("Queue name","queue","DCP_T420W");
+        draft=new CheckBox(this);
+        draft.setText("Request draft quality");
+        body.addView(draft);
+        report=label("Check the queue before sending a document.",15,TEAL);
+        check=action(body,"Check CUPS queue",false,v->cups(false));
+        send=action(body,"Print all pages via CUPS",true,v->cups(true));
+        send.setVisibility(View.GONE);
         if(Intent.ACTION_SEND.equals(getIntent().getAction())) {
             Object stream=getIntent().getParcelableExtra(Intent.EXTRA_STREAM);
             if(stream instanceof Uri) prepare((Uri)stream);
@@ -107,6 +125,87 @@ public class MainActivity extends Activity {
             File[] old=getCacheDir().listFiles();
             if(old!=null) for(File f:old)
                 if(f.getName().startsWith("job-") && f.lastModified()<System.currentTimeMillis()-86400000L) f.delete();
+        });
+    }
+    private Button install,check,send;
+    private EditText host,queue;
+    private CheckBox draft;
+    private TextView plugin,report;
+    private boolean installed() {
+        try { return getPackageManager().getApplicationInfo("com.brother.printservice",0).enabled; }
+        catch(android.content.pm.PackageManager.NameNotFoundException e) { return false; }
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        boolean found=installed();
+        install.setVisibility(found?View.GONE:View.VISIBLE);
+        plugin.setText(found?"Plugin installed • confirm it is enabled in settings":"Brother plugin missing or disabled");
+    }
+    private void settings() { launch(new Intent(Settings.ACTION_PRINT_SETTINGS),8); }
+    private void installPlugin() {
+        launch(new Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id=com.brother.printservice")),8);
+    }
+    private EditText field(String hint,String key,String fallback) {
+        EditText f=new EditText(this);
+        f.setSingleLine();
+        f.setHint(hint);
+        f.setContentDescription(hint);
+        f.setText(getPreferences(0).getString(key,fallback));
+        body.addView(f);
+        return f;
+    }
+    private void busy(boolean active) {
+        host.setEnabled(!active);
+        queue.setEnabled(!active);
+        check.setEnabled(!active);
+        send.setEnabled(!active);
+    }
+    private void finishQueue(String msg) {
+        runOnUiThread(()->{ if(!isDestroyed()) { busy(false); report.setText(msg); } });
+    }
+    private void cups(boolean printJob) {
+        String ip=host.getText().toString().trim(),name=queue.getText().toString().trim();
+        final BrotherQueue client;
+        try { client=new BrotherQueue(ip,name); }
+        catch(IOException e) { report.setText(e.getMessage()); return; }
+        int token=generation;
+        File original=source;
+        boolean bw=mono.isChecked(),fast=draft.isChecked(),document=pdf;
+        String format=document?"application/pdf":"image/jpeg";
+        busy(true);
+        report.setText("Checking queue…");
+        worker.execute(()->{
+            try {
+                String model=client.request(null,printJob?format:null,bw,fast);
+                getPreferences(0).edit().putString("host",ip).putString("queue",name).apply();
+                if(!printJob) { finishQueue("Queue reports "+model+". Confirm the driver on the server."); return; }
+                runOnUiThread(()->{
+                    if(isDestroyed()) return;
+                    if(token!=generation || isFinishing()) { finishQueue("Selection changed. Try again."); return; }
+                    new android.app.AlertDialog.Builder(this).setTitle("Print all pages?")
+                        .setMessage(model+"\n"+ip+" / "+name+"\nA4 • "+(fast?"Draft":"Normal")+" • "+(bw?"Monochrome":"Colour")+"\nOne copy. Unencrypted LAN transfer. The driver may adjust options.")
+                        .setNegativeButton("Cancel",(d,w)->finishQueue("Cancelled"))
+                        .setOnCancelListener(d->finishQueue("Cancelled"))
+                        .setPositiveButton("Print",(d,w)->{
+                            if(token!=generation) { finishQueue("Selection changed."); return; }
+                            report.setText("Sending to CUPS…");
+                            worker.execute(()->{
+                                File tmp=null;
+                                try {
+                                    if(!document) {
+                                        tmp=File.createTempFile("job-",".jpg",getCacheDir());
+                                        Bitmap b=photo(original,3200);
+                                        try(FileOutputStream out=new FileOutputStream(tmp)) {
+                                            if(!b.compress(Bitmap.CompressFormat.JPEG,94,out)) throw new IOException("Image conversion failed");
+                                        } finally { b.recycle(); }
+                                    }
+                                    finishQueue(client.request(document?original:tmp,format,bw,fast));
+                                } catch(Exception e) { finishQueue("Check queue before retrying. "+e.getMessage()); }
+                                finally { if(tmp!=null) tmp.delete(); }
+                            });
+                        }).show();
+                });
+            } catch(Exception e) { finishQueue("Queue check failed. "+e.getMessage()); }
         });
     }
     private void launch(Intent i,int code) {
@@ -119,6 +218,7 @@ public class MainActivity extends Activity {
     }
     private void ready(boolean ok) {
         nav.setVisibility(ok && count>1?View.VISIBLE:View.GONE);
+        if(send!=null) send.setVisibility(ok?View.VISIBLE:View.GONE);
         print.setVisibility(ok?View.VISIBLE:View.GONE);
         mono.setVisibility(ok?View.VISIBLE:View.GONE);
     }
@@ -317,3 +417,4 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 }
+
